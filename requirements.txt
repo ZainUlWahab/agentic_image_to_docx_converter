@@ -1,0 +1,23 @@
+# Phase 2: Agentic Document Converter
+
+# Deep Learning & OCR (LightOnOCR-1B-1025 — same model as Phase 1)
+torch>=2.0.0
+torchvision>=0.15.0
+git+https://github.com/huggingface/transformers
+accelerate>=0.20.0
+
+# Image Processing
+Pillow>=10.2.0
+opencv-python>=4.9.0
+numpy>=1.26.3
+
+# Document Generation
+python-docx>=1.1.0
+
+# Web UI
+streamlit>=1.31.0
+
+# Agentic layer
+google-generativeai>=0.8.0
+python-dotenv>=1.0.0
+pydantic>=2.6.0

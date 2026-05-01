@@ -1,0 +1,56 @@
+# Secrets — NEVER commit
+.env
+.streamlit/secrets.toml
+
+# Agent runtime artifacts
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+logs/
+output/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual envs
+.venv/
+venv/
+env/
+ENV/
+
+# HuggingFace / torch caches (if accidentally placed in-repo)
+.cache/
+hf_cache/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Streamlit
+.streamlit/cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Temp uploads
+*.tmp
+tmp/
