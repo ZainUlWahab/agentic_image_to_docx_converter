@@ -120,6 +120,10 @@ phase2/
   line_count_delta = 0.4 mean here?". Replies should reference the actual
   numbers from this run.
 
+## Demo
+
+https://github.com/user-attachments/assets/2acde02d-8b5d-4dbb-ba72-d1845d32b47f
+
 ## License
 
 MIT (see Phase 1). LightOnOCR-1B-1025 is used under its model card license.
