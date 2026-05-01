@@ -5,11 +5,16 @@ Layout:
   Sidebar:  consent banner, memory controls, model status, past-runs viewer
   Main:     three-stage flow
               1. Upload + run
-              2. Live reasoning trace (perception → plan → tools → eval)
-              3. Final docx download + 👍/👎 feedback (writes to memory)
+              2. Live reasoning trace (streamed inside an st.status container
+                 — events appear as the agent emits them, not all at the end)
+              3. Final docx download + 👍/👎 feedback (UPDATE, not duplicate)
+              4. Post-run chat assistant — Gemini answers questions about
+                 anything visible on screen (perception, plan, tool calls,
+                 OCR text, evaluation).
 """
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -40,6 +45,8 @@ def _init_state() -> None:
         "trace": [],
         "running": False,
         "feedback_submitted": False,
+        "chat_history": [],   # list of {"role": "user"|"assistant", "content": str}
+        "chat_session": None, # the google-genai chat object (lazy)
     }
     for k, v in defaults.items():
         st.session_state.setdefault(k, v)
@@ -87,7 +94,7 @@ with st.sidebar:
                 st.caption(f"{len(entries)} run(s) recorded.")
                 for e in entries[:10]:
                     st.write(
-                        f"• score={e['score']:.2f} | "
+                        f"• id={e['id']} score={e['score']:.2f} | "
                         f"variant={e['strategy'].get('preprocess_variant')} | "
                         f"feedback={e.get('feedback') or '—'}"
                     )
@@ -136,79 +143,139 @@ with col_left:
         "🤖 Run Agent", type="primary", disabled=(up is None or st.session_state.running)
     )
 
-# Approval-pending gate (only relevant when auto_approve is False).
+
+# ---------- Per-step icon mapping for the live trace ---------- #
+_STEP_ICONS = {
+    "session.start":   ("🚀", "Session started"),
+    "perception":      ("👁️", "Perception — extracted image profile"),
+    "memory.recall":   ("🧠", "Memory — recalled similar past runs"),
+    "planner":         ("🧭", "Planner — chose strategy"),
+    "hitl.approve_plan": ("✅", "HITL — plan approved"),
+    "tool.preprocess": ("🛠️", "Tool: preprocess"),
+    "tool.ocr":        ("🔤", "Tool: OCR"),
+    "tool.layout":     ("📐", "Tool: layout analysis"),
+    "evaluator":       ("⚖️", "Evaluator — quality report"),
+    "retry.scheduled": ("🔁", "Retry scheduled"),
+    "tool.docx":       ("📄", "Built .docx"),
+    "session.end":     ("🏁", "Session complete"),
+}
+
+
 def _approve_plan_callback(strategy) -> bool:
     if auto_approve:
         return True
-    # Show a blocking modal-ish approval section.
     st.session_state["_pending_strategy"] = strategy.to_dict()
-    return True  # In Streamlit's single-shot execution we cannot truly block;
-    # the strategy is stored for inspection. The user can re-run with overrides.
+    return True  # Streamlit can't truly block — we still proceed.
 
 
-def _on_step(name: str, data: dict) -> None:
-    st.session_state.trace.append((name, data))
-
-
-def _submit_feedback(result, label: str) -> None:
-    """Persist user feedback into long-term memory."""
-    from src.agent.learner import learn
-    from src.safety.audit_log import AuditLog
-
-    audit = AuditLog(result.session_id + "_fb")
-    learn(
-        session_id=result.session_id,
-        profile=result.profile,
-        strategy=result.final_strategy,
-        score=result.final_report.score,
-        user_feedback=label,
-        ocr_text_for_pii_check=result.ocr_text,
-        memory=LongTermMemory(),
-        audit=audit,
-        persist=st.session_state.persist_memory,
-    )
-    st.session_state.feedback_submitted = True
-    st.rerun()
-
-
+# ---------- Run the agent with LIVE streaming trace ---------- #
 if run_clicked and up is not None:
     st.session_state.trace = []
     st.session_state.feedback_submitted = False
+    st.session_state.chat_history = []
+    st.session_state.chat_session = None
     st.session_state.running = True
+
     with tempfile.NamedTemporaryFile(delete=False, suffix=Path(up.name).suffix) as tf:
         tf.write(up.getvalue())
         tmp_path = tf.name
 
-    cb = HitlCallbacks(approve_plan=_approve_plan_callback, on_step=_on_step)
-    try:
-        with st.spinner("Agent loop running…"):
+    # Place the live status container on the RIGHT column so updates
+    # appear next to the upload while the agent works.
+    with col_right:
+        st.subheader("2. Reasoning trace (live)")
+        status = st.status("Agent loop running…", expanded=True)
+
+        def _on_step(name: str, data: dict) -> None:
+            # Persist for re-rendering on next script run.
+            st.session_state.trace.append((name, data))
+            # AND write into the live status container immediately so users
+            # see each step as it happens (not all at once at the end).
+            icon, label = _STEP_ICONS.get(name, ("•", name))
+            with status:
+                st.markdown(f"**{icon} {label}**")
+                # Compact one-liner for common steps; full JSON for the big ones.
+                if name == "perception":
+                    st.write(
+                        f"width={data.get('width')} height={data.get('height')} "
+                        f"contrast={data.get('contrast')} skew={data.get('skew_angle')} "
+                        f"noise={data.get('noise_level')} font≈{data.get('est_font_size')}px"
+                    )
+                elif name == "memory.recall":
+                    st.write(f"recalled {data.get('count', 0)} similar past run(s).")
+                elif name == "planner":
+                    s = data.get("strategy", {})
+                    st.write(
+                        f"variant=`{s.get('preprocess_variant')}` "
+                        f"tokens={s.get('ocr_max_tokens')} "
+                        f"predicted_quality={s.get('predicted_quality')}"
+                    )
+                    if s.get("rationale"):
+                        st.caption(f"💭 {s['rationale']}")
+                    if data.get("used_fallback"):
+                        st.caption("⚠️ LLM fallback used (no API key or error).")
+                elif name == "tool.preprocess":
+                    st.write(f"variant=`{data.get('variant')}` steps={data.get('steps')}")
+                elif name == "tool.ocr":
+                    st.write(f"device=`{data.get('device')}` chars={data.get('char_count')}")
+                elif name == "tool.layout":
+                    st.write(f"detected {data.get('line_count', 0)} text lines.")
+                elif name == "evaluator":
+                    st.write(
+                        f"**score = {data.get('score')}** "
+                        f"(iter {data.get('iteration', 0) + 1})"
+                    )
+                    if data.get("issues"):
+                        st.caption("Issues: " + "; ".join(data["issues"]))
+                    if data.get("retry_hint"):
+                        st.caption(f"💡 hint: {data['retry_hint']}")
+                elif name == "retry.scheduled":
+                    st.write(f"Score {data.get('score')} below target — retrying with a different strategy.")
+                elif name == "tool.docx":
+                    st.write(f"document size: {data.get('bytes', 0)} bytes")
+                elif name == "session.end":
+                    st.write(
+                        f"final score = {data.get('score')} | "
+                        f"iterations = {data.get('iterations')} | "
+                        f"elapsed = {data.get('elapsed_s')}s"
+                    )
+                else:
+                    with st.expander("event data"):
+                        st.json(data)
+
+        cb = HitlCallbacks(approve_plan=_approve_plan_callback, on_step=_on_step)
+        try:
             result = run_agent(
                 image_path=tmp_path,
                 title=title,
                 persist_memory=st.session_state.persist_memory,
                 callbacks=cb,
             )
-        st.session_state.agent_result = result
-    except Exception as e:
-        st.error(f"Agent error: {e}")
-        st.session_state.agent_result = None
-    finally:
-        st.session_state.running = False
+            st.session_state.agent_result = result
+            status.update(label="✅ Agent run complete", state="complete", expanded=False)
+        except Exception as e:
+            status.update(label=f"❌ Agent error: {e}", state="error")
+            st.session_state.agent_result = None
+        finally:
+            st.session_state.running = False
 
 
-with col_right:
-    st.subheader("2. Reasoning trace")
-    trace = st.session_state.trace
-    if not trace:
-        st.caption("No run yet. Upload an image and click Run Agent.")
-    else:
-        for name, data in trace:
-            with st.expander(f"🔹 {name}", expanded=(name in ("planner", "evaluator", "session.end"))):
-                st.json(data)
+# ---------- Replay full trace below (after a run, on subsequent re-renders) ---------- #
+result: AgentResult | None = st.session_state.agent_result
+
+if result is not None and not st.session_state.running:
+    with col_right:
+        # Only show the historical trace if the live container isn't currently rendering it.
+        if not run_clicked:
+            st.subheader("2. Reasoning trace")
+            for name, data in st.session_state.trace:
+                icon, label = _STEP_ICONS.get(name, ("•", name))
+                with st.expander(f"{icon} {label}",
+                                 expanded=(name in ("planner", "evaluator", "session.end"))):
+                    st.json(data)
 
 
 # ---------- Result section ---------- #
-result: AgentResult | None = st.session_state.agent_result
 if result is not None:
     st.divider()
     st.subheader("3. Result")
@@ -242,12 +309,72 @@ if result is not None:
             for i in result.final_report.issues:
                 st.write(f"- {i}")
 
+    # --- Feedback panel: UPDATE the existing memory row instead of inserting a duplicate. --- #
     if not st.session_state.feedback_submitted:
         st.subheader("Was the result good?")
         c1, c2, _ = st.columns([1, 1, 4])
         if c1.button("👍 Good"):
-            _submit_feedback(result, "good")
+            _ = LongTermMemory().update_feedback(result.memory_row_id or -1, "good")
+            st.session_state.feedback_submitted = True
+            st.rerun()
         if c2.button("👎 Poor"):
-            _submit_feedback(result, "poor")
+            _ = LongTermMemory().update_feedback(result.memory_row_id or -1, "poor")
+            st.session_state.feedback_submitted = True
+            st.rerun()
     else:
-        st.success("Feedback recorded. Thank you — the agent will use this in future runs.")
+        st.success("Feedback recorded. The agent will use this in future runs.")
+
+    # ---------- 4. Post-run chat assistant ---------- #
+    st.divider()
+    st.subheader("4. Ask the assistant about this run")
+    st.caption(
+        "Ask anything about the perception metrics, the plan, the tool calls, "
+        "the OCR text, or the evaluator's verdict. The assistant has full "
+        "context of what's on screen."
+    )
+
+    # Build (or rebuild) the chat session lazily, anchoring it with all the
+    # context that's currently on screen.
+    def _build_chat_context(r: AgentResult) -> str:
+        return (
+            "You are a helpful assistant explaining the results of an autonomous "
+            "Document Converter agent run to its user. Answer concisely and refer "
+            "directly to the data below when relevant. If asked about something "
+            "not in the data, say so plainly.\n\n"
+            "=== IMAGE PROFILE (perception output) ===\n"
+            f"{json.dumps(r.profile.to_dict(), indent=2)}\n\n"
+            "=== CHOSEN STRATEGY (planner output) ===\n"
+            f"{json.dumps(r.final_strategy.to_dict(), indent=2)}\n\n"
+            "=== QUALITY REPORT (evaluator output) ===\n"
+            f"score={r.final_report.score} | llm_score={r.final_report.llm_score}\n"
+            f"heuristics={r.final_report.heuristics.__dict__}\n"
+            f"issues={r.final_report.issues}\n"
+            f"retry_hint={r.final_report.retry_hint}\n\n"
+            "=== TOOL CALL TIMELINE (audit log) ===\n"
+            + "\n".join(
+                f"- {name}: {json.dumps(data, default=str)[:300]}"
+                for name, data in st.session_state.trace
+            )
+            + "\n\n"
+            "=== EXTRACTED OCR TEXT (truncated to 3000 chars) ===\n"
+            f"{r.ocr_text[:3000]}\n"
+        )
+
+    if st.session_state.chat_session is None:
+        st.session_state.chat_session = client.create_chat(_build_chat_context(result))
+
+    # Render history.
+    for msg in st.session_state.chat_history:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+
+    user_msg = st.chat_input("Ask about the run…")
+    if user_msg:
+        st.session_state.chat_history.append({"role": "user", "content": user_msg})
+        with st.chat_message("user"):
+            st.markdown(user_msg)
+        with st.chat_message("assistant"):
+            with st.spinner("Thinking…"):
+                reply = client.chat_send(st.session_state.chat_session, user_msg)
+            st.markdown(reply)
+        st.session_state.chat_history.append({"role": "assistant", "content": reply})

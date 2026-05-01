@@ -77,11 +77,16 @@ cognitive overload while preserving transparency.
 
 **Principle potentially violated:**
 
-- **1.6 Respect privacy** — partially. The Gemini API call sends
-  truncated excerpts to a third party. We mitigate by capping length
-  and never sending PII-flagged content, but a stricter privacy posture
-  would require an on-device LLM. We document the trade-off in the
-  consent notice and let users override.
+- **1.6 Respect privacy** — partially. Two Gemini API call sites send
+  text-bearing payloads to a third party:
+  (a) the evaluator sends a *truncated* OCR excerpt (≤ 1500 chars), and
+  (b) the post-run chat assistant seeds its context with up to 3000 chars
+  of OCR text plus the audit trail.
+  We mitigate by capping length, never sending PII-flagged content, and
+  making the chat optional (it only runs if the user asks a question). A
+  stricter privacy posture would require an on-device LLM. We document
+  this trade-off in the consent notice and let users override (the chat
+  panel simply does not appear when no API key is configured).
 
 ## 8. Ethical Decision Process — 4-step model (slide 10)
 
@@ -148,8 +153,9 @@ privacy-by-default data flows.
   released under MIT.
 - **Third-party IP:** LightOnOCR-1B-1025 is used under its model card
   license (cited in README). Streamlit, python-docx, OpenCV, PyTorch,
-  and google-generativeai are used under their respective open-source
-  licenses.
+  and the unified `google-genai` SDK (the successor to the deprecated
+  `google-generativeai` library) are used under their respective
+  open-source licenses.
 - **GDPR mindset:** lawful basis = explicit user consent at upload time;
   data minimization = profile + strategy + score, no raw text.
 
@@ -163,6 +169,8 @@ Risks specific to this app and their mitigations:
 | Misuse to OCR documents the user doesn't own | Consent banner makes user attestation explicit |
 | Unauthorized access to stored runs | Local-only by default; cloud deploy uses Streamlit's standard auth |
 | LLM prompt injection via OCR text | Excerpts truncated; planner/evaluator schemas reject unknown fields |
+| Prompt injection via chat assistant questions | Chat is read-only — it cannot trigger new tool calls or write to memory; system instruction explicitly scopes the assistant to *explaining* the run, not modifying it |
+| Duplicate / inconsistent memory rows from feedback | Resolved by `LongTermMemory.update_feedback(row_id, …)` — feedback updates the existing row instead of inserting a new one |
 
 ## 16. Computer contracts (slide 18)
 

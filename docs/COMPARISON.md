@@ -19,10 +19,11 @@ comparative-analysis slide.
 | **Param tuning**     | None                                            | Agent picks `ocr_max_tokens`, `bold_density`, `italic_angle_min/max`                  |
 | **Ethics**           | Implicit                                        | Consent banner, PII scanner, opt-in memory, redaction-on-write                        |
 | **Safety**           | Implicit                                        | Audit log (JSONL), guardrails (max iter, HITL gate), explicit override hooks          |
-| **Transparency**     | None                                            | Live reasoning trace UI; per-step `data` payloads; planner + evaluator rationales     |
-| **HITL**             | The whole tool *is* HITL                        | Plan-approval gate, sidebar overrides, 👍/👎 feedback, clear-memory button             |
+| **Transparency**     | None                                            | Live *streaming* reasoning trace (events appear via `st.status` as they happen, not all at end); per-step `data` payloads; planner + evaluator rationales |
+| **HITL**             | The whole tool *is* HITL                        | Plan-approval gate, sidebar overrides, 👍/👎 feedback (updates existing memory row, no duplicates), clear-memory button |
+| **Post-run Q&A**     | None                                            | Gemini-powered chat assistant seeded with the full run context — answers user questions about perception, plan, tool calls, OCR text, evaluation |
 | **Privacy posture**  | All processing local                            | Local OCR + local SQLite; only structured metrics + truncated excerpts to Gemini      |
-| **External LLM**     | None                                            | Google Gemini (gemini-1.5-flash); falls back to heuristic if no API key               |
+| **External LLM**     | None                                            | Google Gemini via the new unified `google-genai` SDK (default `gemini-2.5-flash`); falls back to heuristic when no API key |
 | **Failure mode**     | Bad input → bad output, silently                | Bad input → low score → retry with stronger preprocess → escalates HITL banner if low |
 | **Code organization**| Flat `src/` (5 modules)                         | Layered: `agent/`, `tools/`, `llm/`, `safety/`, `ethics/`, `ui/`                       |
 
@@ -40,3 +41,5 @@ skew.
 | 5    | Done                                       | Retry: planner picks `aggressive` again but bumps `ocr_max_tokens` to 1536                    |
 | 6    | —                                          | Evaluator now reports score=0.78 → finalize → build .docx                                     |
 | 7    | —                                          | Learner writes `(profile, strategy, 0.78)` so next time a similar image picks the same strat. |
+| 8    | —                                          | User asks the chat assistant "why did you switch to aggressive?" — Gemini answers using the audit trail and perception metrics from this exact run. |
+| 9    | —                                          | User clicks 👍; the same row is **updated** with `feedback='good'` (no duplicate insert). |

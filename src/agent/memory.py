@@ -129,6 +129,15 @@ class LongTermMemory:
             cx.commit()
             return int(cur.lastrowid)
 
+    def update_feedback(self, row_id: int, feedback: Optional[str]) -> bool:
+        """Update the feedback column for an existing run row. Returns True on success."""
+        if row_id is None or row_id <= 0:
+            return False
+        with self._connect() as cx:
+            cur = cx.execute("UPDATE runs SET feedback = ? WHERE id = ?", (feedback, int(row_id)))
+            cx.commit()
+            return cur.rowcount > 0
+
     def recall(self, profile: Dict[str, Any], k: int = 3, min_score: float = 0.0) -> List[RecallEntry]:
         """Return top-k past runs whose profile is most similar to the given one."""
         target = _vectorize(profile)

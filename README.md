@@ -17,6 +17,8 @@ ethical / safety scaffolding.
 | Memory          | None                   | Short-term scratchpad + long-term SQLite kNN  |
 | Decision making | Hard-coded thresholds  | Strategy chosen per-image from profile + recall |
 | Safety          | Implicit               | Audit log, PII scanner, guardrails, HITL gate |
+| Transparency    | Output only            | Live streaming reasoning trace + post-run chat assistant |
+| LLM             | None                   | Google Gemini via the new unified `google-genai` SDK |
 
 ## Architecture
 
@@ -39,6 +41,11 @@ Perception ─► Memory.recall ─► Planner (LLM) ─► [HITL approval]
                                        │
                                        ▼
                           Learner ─► SQLite long-term memory
+                                       │
+                                       ▼
+                              Chat assistant (Gemini)
+                              answers user questions about
+                              the run with full context
 ```
 
 See [docs/AGENTIC_DESIGN.md](docs/AGENTIC_DESIGN.md) for the full mapping
@@ -52,9 +59,12 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
 pip install git+https://github.com/huggingface/transformers
 pip install -r requirements.txt
 
-# 2. Configure the LLM brain (optional — agent falls back to heuristics if absent)
+# 2. Configure the LLM brain (optional — agent falls back to heuristics if absent,
+#    but the post-run chat assistant requires a key to function)
 cp .env.example .env
 # Edit .env and set GEMINI_API_KEY=...
+# GEMINI_MODEL defaults to gemini-2.5-flash; override in .env if you want a
+# different model (e.g. gemini-3-flash-preview).
 
 # 3. Run
 python main.py
@@ -91,15 +101,24 @@ phase2/
 ## Verification
 
 - **Run end-to-end**: upload a sample from `../phase1/sample_images/`, click
-  **Run Agent**, watch the reasoning trace, download the .docx.
+  **Run Agent**, watch each step appear *live* in the streaming trace
+  (perception → recall → planner → tool calls → evaluator → docx),
+  then download the .docx.
 - **Memory recall**: run the same image twice. The second run's
-  `memory.recall` event should report `count > 0`.
+  `memory.recall` event should report `count > 0`. Each completed run
+  produces **exactly one** row in `data/agent_memory.db` — clicking
+  👍 / 👎 *updates* the existing row's `feedback` column rather than
+  inserting a duplicate.
 - **PII redaction**: upload an image containing an email or CNIC. Inspect
   `data/agent_memory.db` — the row should have `pii_redacted=1` and
   `feedback=NULL`.
 - **Retry loop**: upload a heavily skewed / low-contrast image. Expect the
   evaluator to flag issues and trigger one or more retries with a
   more aggressive preprocess variant.
+- **Chat assistant**: after a run completes, ask the assistant questions
+  like "why did you pick aggressive preprocessing?" or "what does
+  line_count_delta = 0.4 mean here?". Replies should reference the actual
+  numbers from this run.
 
 ## License
 

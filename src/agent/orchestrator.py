@@ -55,6 +55,7 @@ class AgentResult:
     ocr_text: str
     layout: LayoutAnalysis
     iterations: int
+    memory_row_id: Optional[int] = None
     audit_events: List[dict] = field(default_factory=list)
 
 
@@ -161,9 +162,9 @@ def run_agent(
     audit.log("tool.docx", {"bytes": len(docx)})
     cb.on_step("tool.docx", {"bytes": len(docx)})
 
-    # LEARN — initial persistence with no user feedback yet (UI calls
-    # learn() again later if the user submits 👍/👎).
-    learn(
+    # LEARN — initial persistence with no user feedback yet. The returned row_id
+    # is later UPDATED (not duplicated) when the user submits 👍/👎 in the UI.
+    row_id = learn(
         session_id=session_id,
         profile=profile,
         strategy=final_strategy,
@@ -190,5 +191,6 @@ def run_agent(
         ocr_text=final_ocr,
         layout=final_layout,
         iterations=len(short.attempts),
+        memory_row_id=row_id,
         audit_events=audit.events,
     )
